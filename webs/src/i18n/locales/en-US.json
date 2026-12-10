@@ -562,11 +562,14 @@
     }
   },
   "nodeDedup": {
-    "title": "Cross-airport node deduplication",
-    "subheader": "Control whether node content is deduplicated across different airports",
+    "title": "Node deduplication",
+    "subheader": "Control node content deduplication across airports and manual node additions",
     "enable": "Enable cross-airport deduplication",
     "enabledInfo": "Currently <strong>enabled</strong>: nodes with identical configuration across airports (same ContentHash) keep only the first imported copy to avoid duplicates.",
     "disabledInfo": "Currently <strong>disabled</strong>: each airport keeps its own nodes even if another airport has identical node content. Duplicate nodes inside the same airport are still deduplicated.",
+    "manualEnable": "Deduplicate manual nodes by content",
+    "manualEnabledInfo": "Currently <strong>enabled</strong>: manually adding or editing a node with the same connection configuration (ContentHash) as an existing node will be skipped or rejected.",
+    "manualDisabledInfo": "Currently <strong>disabled</strong>: allows adding nodes with identical connection details (for example, pairing the same landing node with different dialer proxies) as long as their remark names differ.",
     "messages": {
       "saveSuccess": "Node deduplication settings saved",
       "saveFailed": "Save failed"
@@ -2002,6 +2005,7 @@
         "linkPlaceholder": "Supports proxy links such as vmess://, vless://, wireguard://, WireGuard standard configuration files containing [Interface] and [Peer], Clash YAML configuration containing proxies, and Base64 subscription links. Use new lines for multiple entries.",
         "remarkName": "Remark name",
         "remarkNameHelper": "Custom remarks are saved in the Name field and will not be overwritten by airport updates.",
+        "remarkNameAddHelper": "Optional. Leave blank to use the name inside the link; enter a different remark name when adding the same node for another dialer proxy.",
         "nameMode": "Effective name",
         "nameModeHelper": "Controls which name subscription output, rename rules, scripts, and chain proxy use.",
         "nameModeLink": "Use original name",

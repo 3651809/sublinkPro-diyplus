@@ -422,7 +422,7 @@ func UpdateNodeCache(id int, node Node) {
 // FindNodeLinkConflict 查询除当前节点外是否存在相同原始链接的节点。
 func FindNodeLinkConflict(link string, excludeID int) (Node, bool, error) {
 	var existingNode Node
-	err := database.DB.Where("link = ? AND id != ?", link, excludeID).First(&existingNode).Error
+	err := database.DB.Where("(link_hash = ? OR link = ?) AND id != ?", hashNodeLink(link), link, excludeID).First(&existingNode).Error
 	if err == nil {
 		return existingNode, true, nil
 	}

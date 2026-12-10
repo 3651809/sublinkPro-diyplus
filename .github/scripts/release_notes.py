@@ -70,11 +70,13 @@ def release_notes(tag, preview):
     if previous:
         heading += f" ({previous} → {tag})"
     lines = ["## 预发布", ""] if preview else []
-    lines.extend([heading, "", changes or "本次发布没有新增提交。", "", "### Docker 镜像", "", f"- `zerodeng/sublink-pro:{tag}`"])
+    docker_image = f"ghcr.io/{os.environ['GITHUB_REPOSITORY'].lower()}"
+    lines.extend([heading, "", changes or "本次发布没有新增提交。", "", "### Docker 镜像", "", f"- `{docker_image}:{tag}`"])
     if preview:
-        lines.append("- `zerodeng/sublink-pro:preview`（滚动预发布镜像）")
+        lines.append(f"- `{docker_image}:preview`（滚动预发布镜像）")
+        lines.append(f"- `{docker_image}:latest`")
     else:
-        lines.append("- `zerodeng/sublink-pro:latest`")
+        lines.append(f"- `{docker_image}:latest`")
     lines.extend(["", "### 📦 发布文件", "", *(f"- `{asset}` - {platform}" for asset, platform in ASSETS)])
     return title, "\n".join(lines) + "\n"
 

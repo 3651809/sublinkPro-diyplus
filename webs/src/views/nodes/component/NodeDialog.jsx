@@ -41,6 +41,14 @@ export default function NodeDialog({
   const { isDark } = useResolvedColorScheme();
   const tokens = getNodeThemeTokens(theme, isDark);
   const fieldControlSx = getNodeFieldControlSx(tokens);
+  const rawLink = nodeForm.link || '';
+  const isWireGuardConfig = rawLink.includes('[Interface]') && rawLink.includes('[Peer]');
+  const isClashYamlConfig = rawLink.includes('proxies:');
+  const linkCount = rawLink
+    .split(/[\r\n,]/)
+    .map((item) => item.trim())
+    .filter((item) => item !== '').length;
+  const showNameFields = isEdit || (!isWireGuardConfig && !isClashYamlConfig && linkCount <= 1);
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth PaperProps={{ sx: getNodeDialogPaperSx(theme, tokens) }}>
@@ -66,15 +74,25 @@ export default function NodeDialog({
             placeholder={t('nodes.dialog.fields.linkPlaceholder')}
             sx={fieldControlSx}
           />
-          {isEdit && (
+          {showNameFields && (
             <Stack spacing={1.5}>
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
                 <TextField
                   fullWidth
                   label={t('nodes.dialog.fields.remarkName')}
                   value={nodeForm.name}
-                  onChange={(e) => setNodeForm({ ...nodeForm, name: e.target.value })}
-                  helperText={t('nodes.dialog.fields.remarkNameHelper')}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    if (!isEdit) {
+                      const hasName = nextName.trim() !== '';
+                      const fallbackMode = nodeForm.nameMode || 'remark';
+                      const nextMode = hasName ? (nodeForm.name.trim() === '' ? 'remark' : fallbackMode) : 'link';
+                      setNodeForm({ ...nodeForm, name: nextName, nameMode: nextMode });
+                      return;
+                    }
+                    setNodeForm({ ...nodeForm, name: nextName });
+                  }}
+                  helperText={isEdit ? t('nodes.dialog.fields.remarkNameHelper') : t('nodes.dialog.fields.remarkNameAddHelper')}
                   sx={fieldControlSx}
                 />
                 <TextField
@@ -91,9 +109,11 @@ export default function NodeDialog({
                   <option value="remark">{t('nodes.dialog.fields.nameModeRemark')}</option>
                 </TextField>
               </Stack>
-              <Typography variant="caption" sx={{ color: tokens.secondaryText }}>
-                {t('nodes.dialog.fields.nameModeNotice')}
-              </Typography>
+              {isEdit && (
+                <Typography variant="caption" sx={{ color: tokens.secondaryText }}>
+                  {t('nodes.dialog.fields.nameModeNotice')}
+                </Typography>
+              )}
             </Stack>
           )}
           <SearchableNodeSelect

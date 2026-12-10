@@ -7,8 +7,8 @@
 services:
   sublinkpro:
     # 镜像选择
-    # image: zerodeng/sublink-pro:dev    # 开发版（功能尝鲜）
-    image: zerodeng/sublink-pro:latest   # 稳定版（推荐）
+    # image: ghcr.io/3651809/sublinkpro-diyplus:preview  # 预发布版
+    image: ghcr.io/3651809/sublinkpro-diyplus:latest     # 稳定/最新构建版
     
     container_name: sublinkpro
     

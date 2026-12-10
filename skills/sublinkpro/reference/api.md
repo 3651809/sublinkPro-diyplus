@@ -842,7 +842,7 @@ All writes are demo-restricted. Demo mode also restricts reads for webhooks, bas
 
 **System domain:** **GET** `/settings/system-domain` · **POST** `/settings/system-domain`
 
-**Node dedup:** **GET** `/settings/node-dedup` · **POST** `/settings/node-dedup`
+**Node dedup:** **GET** `/settings/node-dedup` · **POST** `/settings/node-dedup` (`{crossAirportDedupEnabled, manualNodeContentDedupEnabled}`)
 
 **Global node processing:** **GET** `/settings/global-node-processing` · **POST** `/settings/global-node-processing` (`{nodeNameWhitelist, nodeNameBlacklist, protocolWhitelist, protocolBlacklist, nodeNamePreprocess}`)
 

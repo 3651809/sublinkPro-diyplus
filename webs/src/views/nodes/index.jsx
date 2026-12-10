@@ -1014,11 +1014,15 @@ export default function NodeList() {
       } else {
         // 收集所有链接的添加结果
         const result = { added: 0, skipped: [], failed: [] };
+        const isSingleLinkAdd = nodeLinks.length === 1 && !isWireGuardConfig && !isClashYamlConfig;
+        const customName = isSingleLinkAdd ? nodeForm.name.trim() : '';
+        const customNameMode = isSingleLinkAdd && customName ? nodeForm.nameMode || 'remark' : undefined;
         for (const link of nodeLinks) {
           try {
             const res = await addNodes({
               link,
-              name: '',
+              name: customName,
+              nameMode: customNameMode,
               dialerProxyName: nodeForm.dialerProxyName.trim(),
               group: nodeForm.group.trim(),
               tags: tagNames

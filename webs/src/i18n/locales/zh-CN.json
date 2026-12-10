@@ -562,11 +562,14 @@
     }
   },
   "nodeDedup": {
-    "title": "跨机场节点去重",
-    "subheader": "控制不同机场之间是否进行节点内容去重",
+    "title": "节点去重设置",
+    "subheader": "控制不同机场之间以及手动添加节点时的内容去重策略",
     "enable": "启用跨机场去重",
     "enabledInfo": "当前为<strong>开启</strong>状态：不同机场间配置完全相同的节点（ContentHash 一致）只保留最先入库的一份，避免重复。",
     "disabledInfo": "当前为<strong>关闭</strong>状态：每个机场独立保留自己的节点，即使不同机场存在配置完全相同的节点也会各自入库。同一机场内的重复节点仍然会被去重。",
+    "manualEnable": "手动节点按连接内容去重",
+    "manualEnabledInfo": "当前为<strong>开启</strong>状态：手动添加或编辑节点时，若连接配置（ContentHash）与其他节点一致将被跳过或拦截，防止重复录入。",
+    "manualDisabledInfo": "当前为<strong>关闭</strong>状态：允许手动添加连接内容相同的节点（例如同一落地节点搭配不同前置代理），只要节点备注名称不同即可共存。",
     "messages": {
       "saveSuccess": "节点去重设置保存成功",
       "saveFailed": "保存失败"
@@ -2002,6 +2005,7 @@
         "linkPlaceholder": "支持输入：各类代理链接（vmess://、vless://、wireguard:// 等）、WireGuard 标准配置文件（包含 [Interface] 和 [Peer]）、Clash YAML 配置（包含 proxies 字段）、Base64 订阅链接。多行使用回车分隔",
         "remarkName": "备注名称",
         "remarkNameHelper": "自定义备注会保存在 Name 字段，不会被机场更新覆盖。",
+        "remarkNameAddHelper": "可选。留空将自动使用链接内名称；若重复添加同一节点搭配不同前置，请填写不同的备注名称。",
         "nameMode": "实际使用名称",
         "nameModeHelper": "控制订阅输出、重命名规则、脚本和链式代理使用哪个名称。",
         "nameModeLink": "使用原始名称",

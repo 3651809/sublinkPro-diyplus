@@ -24,6 +24,7 @@ import { getNodeDedupConfig, updateNodeDedupConfig } from 'api/settings';
 export default function NodeDedupSettings({ showMessage }) {
   const { t } = useTranslation();
   const [crossAirportDedupEnabled, setCrossAirportDedupEnabled] = useState(true);
+  const [manualNodeContentDedupEnabled, setManualNodeContentDedupEnabled] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -35,6 +36,7 @@ export default function NodeDedupSettings({ showMessage }) {
       const res = await getNodeDedupConfig();
       if (res.data) {
         setCrossAirportDedupEnabled(res.data.crossAirportDedupEnabled !== false);
+        setManualNodeContentDedupEnabled(res.data.manualNodeContentDedupEnabled === true);
       }
     } catch (error) {
       console.error('获取节点去重配置失败:', error);
@@ -44,7 +46,7 @@ export default function NodeDedupSettings({ showMessage }) {
   const handleSave = async () => {
     setSaving(true);
     try {
-      await updateNodeDedupConfig({ crossAirportDedupEnabled });
+      await updateNodeDedupConfig({ crossAirportDedupEnabled, manualNodeContentDedupEnabled });
       showMessage(t('nodeDedup.messages.saveSuccess'));
     } catch (error) {
       console.error('保存失败:', error);
@@ -72,6 +74,23 @@ export default function NodeDedupSettings({ showMessage }) {
               ) : (
                 <>
                   <Trans i18nKey="nodeDedup.disabledInfo" components={{ strong: <strong /> }} />
+                </>
+              )}
+            </Typography>
+          </Alert>
+          <FormControlLabel
+            control={<Switch checked={manualNodeContentDedupEnabled} onChange={(e) => setManualNodeContentDedupEnabled(e.target.checked)} />}
+            label={t('nodeDedup.manualEnable')}
+          />
+          <Alert severity={manualNodeContentDedupEnabled ? 'info' : 'success'} variant="standard">
+            <Typography variant="body2">
+              {manualNodeContentDedupEnabled ? (
+                <>
+                  <Trans i18nKey="nodeDedup.manualEnabledInfo" components={{ strong: <strong /> }} />
+                </>
+              ) : (
+                <>
+                  <Trans i18nKey="nodeDedup.manualDisabledInfo" components={{ strong: <strong /> }} />
                 </>
               )}
             </Typography>

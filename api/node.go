@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -44,6 +45,56 @@ func normalizeIPType(value string) string {
 
 func normalizeUnlockStatus(value string) string {
 	return unlock.NormalizeUnlockStatus(value)
+}
+
+func isCrossAirportDedupEnabled() bool {
+	val, _ := models.GetSetting("cross_airport_dedup_enabled")
+	return val != "false"
+}
+
+func isManualNodeContentDedupEnabled() bool {
+	val, _ := models.GetSetting("manual_node_content_dedup_enabled")
+	return val == "true"
+}
+
+func findContentDuplicateNode(contentHash string, sourceID int, excludeID int) (*models.Node, bool) {
+	if contentHash == "" {
+		return nil, false
+	}
+	if sourceID == 0 && !isManualNodeContentDedupEnabled() {
+		return nil, false
+	}
+	if isCrossAirportDedupEnabled() {
+		if excludeID > 0 {
+			return models.GetOtherNodeByContentHash(contentHash, excludeID)
+		}
+		return models.GetNodeByContentHash(contentHash)
+	}
+	if excludeID > 0 {
+		return models.GetOtherNodeByContentHashAndSourceID(contentHash, sourceID, excludeID)
+	}
+	return models.GetNodeByContentHashAndSourceID(contentHash, sourceID)
+}
+
+// ensureDistinctNodeLink rewrites the embedded link name when an identical raw link
+// already exists on another node, keeping the database link_hash unique index satisfied.
+func ensureDistinctNodeLink(link string, desiredName string, excludeID int) (string, string) {
+	trimmedName := strings.TrimSpace(desiredName)
+	if link == "" || trimmedName == "" {
+		return link, ""
+	}
+	if _, conflict, err := models.FindNodeLinkConflict(link, excludeID); err != nil || !conflict {
+		return link, ""
+	}
+	payload, err := json.Marshal(map[string]string{"Name": trimmedName})
+	if err != nil {
+		return link, ""
+	}
+	updated, err := protocol.UpdateNodeLinkFields(link, string(payload))
+	if err != nil || updated == "" {
+		return link, ""
+	}
+	return updated, trimmedName
 }
 
 func failNodeNameConflict(c *gin.Context, err error) bool {
@@ -302,19 +353,7 @@ func NodeUpdadte(c *gin.Context) {
 			Node.ContentHash = contentHash
 			// 内容未变化时无需重复校验（避免历史数据存在重复时无法正常改名/改分组）
 			if contentHash != oldContentHash {
-				// 读取全局配置：是否启用跨机场去重（默认启用）
-				crossAirportDedupVal, _ := models.GetSetting("cross_airport_dedup_enabled")
-				enableCrossDedup := crossAirportDedupVal != "false"
-
-				// 检查是否与其他节点重复（排除自身）
-				var dupNode *models.Node
-				var exists bool
-				if enableCrossDedup {
-					dupNode, exists = models.GetOtherNodeByContentHash(contentHash, Node.ID)
-				} else {
-					dupNode, exists = models.GetOtherNodeByContentHashAndSourceID(contentHash, Node.SourceID, Node.ID)
-				}
-				if exists && dupNode != nil {
+				if dupNode, exists := findContentDuplicateNode(contentHash, Node.SourceID, Node.ID); exists && dupNode != nil {
 					// 构建详细的重复信息
 					source := dupNode.Source
 					if source == "" || source == "manual" {
@@ -329,6 +368,11 @@ func NodeUpdadte(c *gin.Context) {
 				}
 			}
 		}
+	}
+
+	if updatedLink, updatedLinkName := ensureDistinctNodeLink(Node.Link, Node.Name, Node.ID); updatedLinkName != "" {
+		Node.Link = updatedLink
+		Node.LinkName = updatedLinkName
 	}
 
 	err = Node.Update()
@@ -481,10 +525,9 @@ func NodeAdd(c *gin.Context) {
 		return
 	}
 	userProvidedName := strings.TrimSpace(name) != ""
-
-	// 读取全局配置：是否启用跨机场去重（默认启用）
-	crossAirportDedupVal, _ := models.GetSetting("cross_airport_dedup_enabled")
-	enableCrossDedup := crossAirportDedupVal != "false"
+	if userProvidedName && strings.TrimSpace(nameModeInput) == "" {
+		nameMode = models.NodeNameModeRemark
+	}
 	// 检测是否为 WireGuard 配置文件格式，如果是则转换为 URL 格式
 	if protocol.IsWireGuardConfig(link) {
 		wg, err := protocol.ParseWireGuardConfig(link)
@@ -503,6 +546,10 @@ func NodeAdd(c *gin.Context) {
 			// 成功解析为 Clash YAML 格式，处理每个代理节点
 			var addedCount, failedCount int
 			for _, proxy := range clashConfig.Proxies {
+				uniqueName := models.GenerateUniqueNodeName(proxy.Name, 0, nil)
+				if uniqueName != proxy.Name {
+					proxy.Name = uniqueName
+				}
 				proxyLink := node.GenerateProxyLink(proxy)
 				if proxyLink == "" {
 					failedCount++
@@ -516,11 +563,16 @@ func NodeAdd(c *gin.Context) {
 				}
 				// 创建节点并添加；Clash YAML 中的备注由系统生成，重复时自动追加编号。
 				var n models.Node
-				n.Name = models.GenerateUniqueNodeName(proxy.Name, 0, nil)
+				n.Name = uniqueName
 				n.NameMode = models.NodeNameModeLink
+				if updatedLink, updatedLinkName := ensureDistinctNodeLink(proxyLink, n.Name, 0); updatedLinkName != "" {
+					proxyLink = updatedLink
+					n.LinkName = updatedLinkName
+				} else {
+					n.LinkName = proxy.Name
+				}
 				n.Link = proxyLink
 				n.ClashExtra = clashExtra
-				n.LinkName = proxy.Name
 				n.LinkHost = proxy.Server
 				n.LinkPort = strconv.Itoa(proxy.Port.Int())
 				n.LinkAddress = proxy.Server + ":" + n.LinkPort
@@ -532,13 +584,7 @@ func NodeAdd(c *gin.Context) {
 				contentHash := protocol.GenerateProxyContentHash(proxy)
 				if contentHash != "" {
 					n.ContentHash = contentHash
-					// 检查是否已存在相同内容的节点（跨机场去重关闭时仅校验同来源）
-					if enableCrossDedup {
-						if _, exists := models.GetNodeByContentHash(contentHash); exists {
-							failedCount++
-							continue
-						}
-					} else if _, exists := models.GetNodeByContentHashAndSourceID(contentHash, 0); exists {
+					if _, exists := findContentDuplicateNode(contentHash, 0, 0); exists {
 						failedCount++
 						continue
 					}
@@ -594,21 +640,13 @@ func NodeAdd(c *gin.Context) {
 	Node.Group = group
 	Node.Protocol = protocol.GetProtocolFromLink(link)
 
-	// 生成 ContentHash（用于全库去重）
+	// 生成 ContentHash（用于手动节点去重校验）
 	proxy, proxyErr := protocol.LinkToProxy(protocol.Urls{Url: link}, protocol.OutputConfig{})
 	if proxyErr == nil {
 		contentHash := protocol.GenerateProxyContentHash(proxy)
 		if contentHash != "" {
 			Node.ContentHash = contentHash
-			// 检查是否已存在相同内容的节点（跨机场去重关闭时仅校验同来源）
-			var existingNode *models.Node
-			var exists bool
-			if enableCrossDedup {
-				existingNode, exists = models.GetNodeByContentHash(contentHash)
-			} else {
-				existingNode, exists = models.GetNodeByContentHashAndSourceID(contentHash, 0)
-			}
-			if exists && existingNode != nil {
+			if existingNode, exists := findContentDuplicateNode(contentHash, 0, 0); exists && existingNode != nil {
 				// 重复节点：返回成功响应 + 跳过标记，不终止添加流程
 				dupSource := existingNode.Source
 				if dupSource == "" || dupSource == "manual" {
@@ -630,6 +668,11 @@ func NodeAdd(c *gin.Context) {
 				return
 			}
 		}
+	}
+
+	if updatedLink, updatedLinkName := ensureDistinctNodeLink(Node.Link, Node.Name, 0); updatedLinkName != "" {
+		Node.Link = updatedLink
+		Node.LinkName = updatedLinkName
 	}
 
 	err = Node.Add()
