@@ -72,7 +72,7 @@ type NodeCheckProfile struct {
 	UnlockProviders string `gorm:"type:text" json:"unlockProviders"`
 
 	// 检测前置代理策略
-	DialerMode      string `gorm:"size:32;default:'node'" json:"dialerMode"`     // node / fallback_best / force_best / specified
+	DialerMode      string `gorm:"size:32;default:'node'" json:"dialerMode"`   // node / fallback_best / force_best / specified
 	DialerProxyName string `gorm:"size:255;default:''" json:"dialerProxyName"` // specified 模式下指定的前置节点名称
 
 	// 执行时间记录
