@@ -802,7 +802,7 @@ func parsePlaceholderFilterTerms(raw string) []string {
 	return terms
 }
 
-func appendResolvedNodeNames(out []string, idx int, v models.Node, nodeNamePlan clientNodeNamePlan) []string {
+func appendResolvedNodeNames(out []string, idx int, v models.Node, nodeNamePlan models.NodeNamePlan) []string {
 	if isRemoteSubscriptionLink(v.Link) {
 		return out
 	}
@@ -882,7 +882,7 @@ func nodeMatchesUnlockProviders(v models.Node, providers []string, strict bool) 
 }
 
 // buildClashGroupPlaceholderResolver 构建 Clash 模板中 __TAG:...__ / __UNLOCK:...__ / __UNLOCK_STRICT:...__ / __GROUP:...__ 的运行时解析器。
-func buildClashGroupPlaceholderResolver(sub models.Subcription, nodeNamePlan clientNodeNamePlan) func(string) ([]string, bool) {
+func buildClashGroupPlaceholderResolver(sub models.Subcription, nodeNamePlan models.NodeNamePlan) func(string) ([]string, bool) {
 	return func(placeholder string) ([]string, bool) {
 		trimmed := strings.TrimSpace(placeholder)
 		if !strings.HasPrefix(trimmed, "__") || !strings.HasSuffix(trimmed, "__") || len(trimmed) <= 4 {

@@ -79,7 +79,9 @@ export default function NodeDedupSettings({ showMessage }) {
             </Typography>
           </Alert>
           <FormControlLabel
-            control={<Switch checked={manualNodeContentDedupEnabled} onChange={(e) => setManualNodeContentDedupEnabled(e.target.checked)} />}
+            control={
+              <Switch checked={manualNodeContentDedupEnabled} onChange={(e) => setManualNodeContentDedupEnabled(e.target.checked)} />
+            }
             label={t('nodeDedup.manualEnable')}
           />
           <Alert severity={manualNodeContentDedupEnabled ? 'info' : 'success'} variant="standard">
