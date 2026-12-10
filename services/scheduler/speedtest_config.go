@@ -40,6 +40,10 @@ type SpeedTestConfig struct {
 
 	DetectUnlock    bool
 	UnlockProviders []string
+
+	// 检测前置代理策略
+	DialerMode      string
+	DialerProxyName string
 }
 
 // SpeedTestConfigFromProfile 从策略构建配置（并发安全）
@@ -102,5 +106,7 @@ func SpeedTestConfigFromProfile(profile *models.NodeCheckProfile) *SpeedTestConf
 		QualityCheckURL:     profile.QualityCheckURL,
 		DetectUnlock:        profile.DetectUnlock,
 		UnlockProviders:     models.NormalizeUnlockProviders(profile.GetUnlockProviders()),
+		DialerMode:          models.NormalizeCheckDialerMode(profile.DialerMode),
+		DialerProxyName:     profile.DialerProxyName,
 	}
 }

@@ -1800,3 +1800,120 @@ func TestBuildPreparedMihomoYAMLPreservesRealityExtensions(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildPreparedMihomoYAMLExpandsTagUnlockAndGroupPlaceholders(t *testing.T) {
+	setupClientsAPITestDB(t)
+	templateContent := `port: 7890
+proxies: []
+proxy-groups:
+  - name: 🚀 节点选择
+    type: select
+    proxies:
+      - __ALL_PROXIES__
+  - name: 🤖 AI 服务
+    type: select
+    proxies:
+      - __UNLOCK:openai,claude__
+      - __TAG:AI专用__
+      - 🚀 节点选择
+  - name: 🎬 流媒体严格
+    type: select
+    proxies:
+      - __UNLOCK_STRICT:netflix__
+  - name: 🏷️ VIP分组
+    type: select
+    proxies:
+      - __GROUP:VIP__
+`
+	templatePath := filepath.Join(t.TempDir(), "clash-unlock-groups.yaml")
+	if err := os.WriteFile(templatePath, []byte(templateContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := json.Marshal(map[string]string{"clash": filepath.ToSlash(templatePath)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ssLink := func(name string, server string) string {
+		return protocol.EncodeSSURL(protocol.Ss{
+			Name:   name,
+			Server: server,
+			Port:   443,
+			Param:  protocol.Param{Cipher: "aes-256-gcm", Password: "password"},
+		})
+	}
+
+	nodes := []models.Node{
+		{
+			ID:            1,
+			Name:          "新加坡-AI",
+			LinkName:      "新加坡-AI",
+			Link:          ssLink("新加坡-AI", "sg.example.com"),
+			Protocol:      "ss",
+			Group:         "VIP",
+			Tags:          "AI专用",
+			UnlockSummary: models.BuildUnlockSummaryJSON(models.UnlockSummary{Providers: []models.UnlockProviderResult{{Provider: "openai", Status: models.UnlockStatusAvailable}, {Provider: "netflix", Status: models.UnlockStatusPartial}}}),
+		},
+		{
+			ID:            2,
+			Name:          "日本-Claude",
+			LinkName:      "日本-Claude",
+			Link:          ssLink("日本-Claude", "jp.example.com"),
+			Protocol:      "ss",
+			Group:         "Normal",
+			UnlockSummary: models.BuildUnlockSummaryJSON(models.UnlockSummary{Providers: []models.UnlockProviderResult{{Provider: "claude", Status: models.UnlockStatusAvailable}}}),
+		},
+		{
+			ID:            3,
+			Name:          "香港-直连",
+			LinkName:      "香港-直连",
+			Link:          ssLink("香港-直连", "hk.example.com"),
+			Protocol:      "ss",
+			Group:         "VIP",
+			UnlockSummary: models.BuildUnlockSummaryJSON(models.UnlockSummary{Providers: []models.UnlockProviderResult{{Provider: "openai", Status: models.UnlockStatusRestricted}}}),
+		},
+	}
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/c?client=clash", nil)
+	prepared := preparedClientResponse{
+		ClientType:   "clash",
+		Mode:         clientResponseNormal,
+		SubName:      "unlock-groups",
+		Subscription: models.Subcription{Name: "unlock-groups", Config: string(config), Nodes: nodes},
+	}
+	bridge, _, ok := buildPreparedMihomoYAML(c, prepared)
+	if !ok {
+		t.Fatal("failed to render Clash YAML")
+	}
+
+	var output struct {
+		ProxyGroups []struct {
+			Name    string   `yaml:"name"`
+			Proxies []string `yaml:"proxies"`
+		} `yaml:"proxy-groups"`
+	}
+	if err := yaml.Unmarshal(bridge.Body, &output); err != nil {
+		t.Fatalf("unmarshal rendered YAML: %v\n%s", err, bridge.Body)
+	}
+
+	got := make(map[string][]string, len(output.ProxyGroups))
+	for _, g := range output.ProxyGroups {
+		got[g.Name] = g.Proxies
+	}
+
+	wantAI := []string{"新加坡-AI", "日本-Claude", "🚀 节点选择"}
+	if strings.Join(got["🤖 AI 服务"], ",") != strings.Join(wantAI, ",") {
+		t.Fatalf("AI group proxies = %v, want %v", got["🤖 AI 服务"], wantAI)
+	}
+	// netflix 仅有 partial，strict 模式不匹配且无其他候选项，应使用 REJECT 兜底
+	if strings.Join(got["🎬 流媒体严格"], ",") != "REJECT" {
+		t.Fatalf("strict streaming group proxies = %v, want [REJECT]", got["🎬 流媒体严格"])
+	}
+	wantVIP := []string{"新加坡-AI", "香港-直连"}
+	if strings.Join(got["🏷️ VIP分组"], ",") != strings.Join(wantVIP, ",") {
+		t.Fatalf("VIP group proxies = %v, want %v", got["🏷️ VIP分组"], wantVIP)
+	}
+}

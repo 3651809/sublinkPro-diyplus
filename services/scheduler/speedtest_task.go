@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"fmt"
+	"strings"
 	"sublink/constants"
 	"sublink/models"
 	"sublink/node"
@@ -14,6 +15,107 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+type nodeCheckResult struct {
+	node       models.Node
+	latency    int
+	landingIP  string
+	quality    *mihomo.QualityCheckResult
+	err        error
+	unlock     models.UnlockSummary
+	dialerName string
+	dialerLink string
+	finalized  bool
+}
+
+func resolveNodeOwnDialer(n models.Node) (string, string) {
+	if strings.TrimSpace(n.DialerProxyName) == "" {
+		return "", ""
+	}
+	if dialerNode, found := models.GetNodeByName(n.DialerProxyName); found && dialerNode != nil && dialerNode.ID != n.ID {
+		return dialerNode.EffectiveName(), dialerNode.Link
+	}
+	return "", ""
+}
+
+func isBetterDialerCandidate(candidate models.Node, best *models.Node) bool {
+	if best == nil {
+		return true
+	}
+	if candidate.DelayTime != best.DelayTime {
+		return candidate.DelayTime < best.DelayTime
+	}
+	if candidate.Speed != best.Speed {
+		return candidate.Speed > best.Speed
+	}
+	return candidate.ID < best.ID
+}
+
+func findBestCheckDialerFromNodes(candidates []models.Node, target models.Node) *models.Node {
+	var best *models.Node
+	targetEffective := target.EffectiveName()
+	for i := range candidates {
+		c := candidates[i]
+		if c.ID == target.ID || c.Link == "" || strings.TrimSpace(c.DialerProxyName) != "" {
+			continue
+		}
+		if targetEffective != "" && c.EffectiveName() == targetEffective {
+			continue
+		}
+		if c.DelayStatus != constants.StatusSuccess || c.DelayTime <= 0 {
+			continue
+		}
+		if isBetterDialerCandidate(c, best) {
+			copyNode := c
+			best = &copyNode
+		}
+	}
+	return best
+}
+
+func resolveCheckDialerForNode(n models.Node, config *SpeedTestConfig, allNodes []models.Node, specifiedNode *models.Node) (string, string) {
+	if strings.TrimSpace(n.DialerProxyName) != "" {
+		return resolveNodeOwnDialer(n)
+	}
+	if config == nil {
+		return "", ""
+	}
+	switch models.NormalizeCheckDialerMode(config.DialerMode) {
+	case models.CheckDialerModeSpecified:
+		if specifiedNode != nil && specifiedNode.ID != n.ID && specifiedNode.Link != "" && specifiedNode.EffectiveName() != n.EffectiveName() {
+			return specifiedNode.EffectiveName(), specifiedNode.Link
+		}
+	case models.CheckDialerModeForceBest:
+		if best := findBestCheckDialerFromNodes(allNodes, n); best != nil {
+			return best.EffectiveName(), best.Link
+		}
+	}
+	return "", ""
+}
+
+func resolveFallbackBestDialer(directWinners []nodeCheckResult, allNodes []models.Node, target models.Node) (string, string) {
+	targetEffective := target.EffectiveName()
+	var bestWinner *nodeCheckResult
+	for i := range directWinners {
+		w := &directWinners[i]
+		if w.err != nil || w.latency <= 0 || w.node.ID == target.ID || w.node.Link == "" || strings.TrimSpace(w.node.DialerProxyName) != "" {
+			continue
+		}
+		if targetEffective != "" && w.node.EffectiveName() == targetEffective {
+			continue
+		}
+		if bestWinner == nil || w.latency < bestWinner.latency || (w.latency == bestWinner.latency && w.node.ID < bestWinner.node.ID) {
+			bestWinner = w
+		}
+	}
+	if bestWinner != nil {
+		return bestWinner.node.EffectiveName(), bestWinner.node.Link
+	}
+	if best := findBestCheckDialerFromNodes(allNodes, target); best != nil {
+		return best.EffectiveName(), best.Link
+	}
+	return "", ""
+}
 
 func resetNodeQualityInfo(node *models.Node) {
 	node.IsBroadcast = false
@@ -191,14 +293,8 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 		enableNode:   trafficByNode,
 	}
 
-	// 节点结果存储（用于阶段二）
-	type nodeResult struct {
-		node    models.Node
-		latency int
-		err     error
-		unlock  models.UnlockSummary
-	}
-	nodeResults := make([]nodeResult, len(nodes))
+	// 节点结果存储（用于阶段二及前置穿透回退）
+	nodeResults := make([]nodeCheckResult, len(nodes))
 
 	// 批量收集：测速结果列表（任务完成后批量写入数据库）
 	speedTestResults := make([]models.SpeedTestResult, 0, len(nodes))
@@ -206,6 +302,137 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 	// 批量收集：Host映射信息（测速成功时收集，任务完成后批量保存）
 	hostMappings := make([]models.HostMappingInfo, 0)
 	var hostMu sync.Mutex
+
+	dialerMode := models.NormalizeCheckDialerMode(config.DialerMode)
+	var allCachedNodes []models.Node
+	var specifiedDialerNode *models.Node
+	if dialerMode == models.CheckDialerModeForceBest || dialerMode == models.CheckDialerModeFallbackBest {
+		allCachedNodes, _ = new(models.Node).List()
+	}
+	if dialerMode == models.CheckDialerModeSpecified && strings.TrimSpace(config.DialerProxyName) != "" {
+		if dn, found := models.GetNodeByName(config.DialerProxyName); found && dn != nil {
+			specifiedDialerNode = dn
+		} else {
+			utils.Warn("检测策略指定的前置代理节点不存在: %s", config.DialerProxyName)
+		}
+	}
+
+	finalizeTCPResult := func(idx int) {
+		nr := &nodeResults[idx]
+		if nr.finalized {
+			return
+		}
+		n := nr.node
+		latency := nr.latency
+		landingIP := nr.landingIP
+		qualityInfo := nr.quality
+		err := nr.err
+
+		detectQualityInLatency := detectQuality && speedTestMode == "tcp"
+		preserveSpeed := config.PreserveSpeedResult
+
+		if err == nil && landingIP != "" {
+			n.LandingIP = landingIP
+			if countryCode, geoErr := geoip.GetCountryISOCode(landingIP); geoErr == nil && countryCode != "" {
+				n.LinkCountry = countryCode
+				utils.Debug("节点 [%s] 落地IP: %s, 国家: %s", n.Name, landingIP, countryCode)
+			}
+		}
+
+		var unlockSummary models.UnlockSummary
+		if detectUnlock {
+			if err == nil {
+				unlockSummary = unlock.CheckUnlockWithDialer(n.Link, nr.dialerName, nr.dialerLink, speedTestTimeout, n.LinkCountry, unlockProviders)
+			}
+			nr.unlock = unlockSummary
+			n.UnlockSummary = models.BuildUnlockSummaryJSON(unlockSummary)
+			n.UnlockCheckAt = unlockSummary.UpdatedAt
+		}
+
+		mu.Lock()
+		if nr.finalized {
+			mu.Unlock()
+			return
+		}
+		nr.finalized = true
+		currentCompleted := int(completedCount) + 1
+		completedCount++
+
+		if detectQualityInLatency {
+			applyNodeQualityInfo(&n, qualityInfo)
+		}
+		if err != nil {
+			failCount++
+			utils.Debug("节点 [%s] 延迟测试失败: %v", n.Name, err)
+			if !preserveSpeed {
+				n.Speed = -1
+				n.SpeedStatus = constants.StatusUntested
+			}
+			n.DelayTime = -1
+			n.DelayStatus = constants.StatusTimeout
+		} else {
+			successCount++
+			utils.Debug("节点 [%s] 延迟测试成功: %d ms", n.Name, latency)
+			if !preserveSpeed {
+				n.Speed = 0
+				n.SpeedStatus = constants.StatusUntested
+			}
+			n.DelayTime = latency
+			n.DelayStatus = constants.StatusSuccess
+
+			if persistHost {
+				hostInfo := mihomo.GetProxyServerFromLink(n.Link)
+				if hostInfo.Server != "" && !hostInfo.IsIP {
+					if resolvedIP, dnsSource := mihomo.ResolveProxyHost(hostInfo.Server); resolvedIP != "" {
+						hostMu.Lock()
+						hostMappings = append(hostMappings, models.HostMappingInfo{
+							Hostname:  hostInfo.Server,
+							IP:        resolvedIP,
+							NodeName:  n.Name,
+							Group:     n.Group,
+							Source:    n.Source,
+							DNSSource: dnsSource,
+						})
+						hostMu.Unlock()
+					}
+				}
+			}
+		}
+
+		n.LatencyCheckAt = time.Now().Format("2006-01-02 15:04:05")
+		nr.node = n
+		speedTestResults = append(speedTestResults, models.SpeedTestResult{
+			NodeID:          n.ID,
+			Speed:           n.Speed,
+			SpeedStatus:     n.SpeedStatus,
+			DelayTime:       n.DelayTime,
+			DelayStatus:     n.DelayStatus,
+			LatencyCheckAt:  n.LatencyCheckAt,
+			SpeedCheckAt:    "",
+			LinkCountry:     n.LinkCountry,
+			LandingIP:       n.LandingIP,
+			SkipSpeedFields: preserveSpeed,
+			IsBroadcast:     n.IsBroadcast,
+			IsResidential:   n.IsResidential,
+			FraudScore:      n.FraudScore,
+			QualityStatus:   n.QualityStatus,
+			QualityFamily:   n.QualityFamily,
+			UnlockSummary:   n.UnlockSummary,
+			UnlockCheckAt:   n.UnlockCheckAt,
+		})
+		mu.Unlock()
+
+		resultStatus := "success"
+		if err != nil {
+			resultStatus = "failed"
+		}
+		currentItemDisplay := formatNodeDisplayItem(n.Name, n.Group, n.Source)
+		_ = tm.UpdateProgress(taskID, currentCompleted, currentItemDisplay, map[string]any{
+			"status":  resultStatus,
+			"phase":   "latency",
+			"latency": latency,
+		})
+	}
 
 	// ========== 阶段一：延迟测试 ==========
 	utils.Info("阶段一：开始延迟测试，并发数: %d（动态: %v），UnifiedDelay: %v", latencyConcurrency, useAdaptiveLatency, !includeHandshake)
@@ -264,16 +491,8 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 			detectIPInLatency := detectCountry && speedTestMode == "tcp"
 			detectQualityInLatency := detectQuality && speedTestMode == "tcp"
 
-			// 准备 dialer 参数（如果节点配置了前置代理）
-			dialerName := ""
-			dialerLink := ""
-			if n.DialerProxyName != "" {
-				// 查找 dialer 节点（按名称或 LinkName）
-				if dialerNode, found := models.GetNodeByName(n.DialerProxyName); found && dialerNode != nil {
-					dialerName = dialerNode.EffectiveName()
-					dialerLink = dialerNode.Link
-				}
-			}
+			// 准备 dialer 参数（支持节点自带前置、策略指定前置或最优前置）
+			dialerName, dialerLink := resolveCheckDialerForNode(n, config, allCachedNodes, specifiedDialerNode)
 
 			latency, landingIP, qualityInfo, err := mihomo.MihomoDelayTest(
 				n.Link,
@@ -288,17 +507,21 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 				dialerLink,
 			)
 
+			// 先记录阶段一原始延迟数据
 			mu.Lock()
-			defer mu.Unlock()
-
-			// 再次检查取消状态
 			if cancelled {
+				mu.Unlock()
 				return
 			}
-
-			nodeResults[idx] = nodeResult{node: n, latency: latency, err: err}
-			currentCompleted := int(completedCount) + 1
-			completedCount++
+			nodeResults[idx] = nodeCheckResult{
+				node:       n,
+				latency:    latency,
+				landingIP:  landingIP,
+				quality:    qualityInfo,
+				err:        err,
+				dialerName: dialerName,
+				dialerLink: dialerLink,
+			}
 
 			// 向自适应控制器报告结果
 			if useAdaptiveLatency && latencyController != nil {
@@ -307,128 +530,155 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 				} else {
 					latencyController.ReportSuccess(latency)
 				}
-				// 每N个任务检查一次是否需要调整
-				if currentCompleted%latencyAdjustCheckInterval == 0 {
+				if (int(completedCount)+1)%latencyAdjustCheckInterval == 0 {
 					latencyController.MaybeAdjust()
 				}
 			}
 
-			// TCP模式下收集结果（稍后批量写入）
-			if speedTestMode == "tcp" {
-				preserveSpeed := config.PreserveSpeedResult
-				if detectQualityInLatency {
-					applyNodeQualityInfo(&n, qualityInfo)
-				}
-				if err != nil {
-					failCount++
-					utils.Debug("节点 [%s] 延迟测试失败: %v", n.Name, err)
-					if !preserveSpeed {
-						n.Speed = -1
-						n.SpeedStatus = constants.StatusUntested // TCP模式不测速度
-					}
-					n.DelayTime = -1
-					n.DelayStatus = constants.StatusTimeout
-				} else {
-					successCount++
-					utils.Debug("节点 [%s] 延迟测试成功: %d ms", n.Name, latency)
-					if !preserveSpeed {
-						n.Speed = 0 // TCP模式不测速度
-						n.SpeedStatus = constants.StatusUntested
-					}
-					n.DelayTime = latency
-					n.DelayStatus = constants.StatusSuccess
-
-					// TCP模式下处理落地IP检测结果
-					if landingIP != "" {
-						n.LandingIP = landingIP
-						countryCode, geoErr := geoip.GetCountryISOCode(landingIP)
-						if geoErr == nil && countryCode != "" {
-							n.LinkCountry = countryCode
-							utils.Debug("节点 [%s] 落地IP: %s, 国家: %s", n.Name, landingIP, countryCode)
-						}
-					}
-
-					// 持久化Host：测速成功时从 link 解析服务器地址并解析DNS
-					if persistHost {
-						hostInfo := mihomo.GetProxyServerFromLink(n.Link)
-						// 只处理域名，跳过已是IP的地址
-						if hostInfo.Server != "" && !hostInfo.IsIP {
-							if resolvedIP, dnsSource := mihomo.ResolveProxyHost(hostInfo.Server); resolvedIP != "" {
-								hostMu.Lock()
-								hostMappings = append(hostMappings, models.HostMappingInfo{
-									Hostname:  hostInfo.Server,
-									IP:        resolvedIP,
-									NodeName:  n.Name,
-									Group:     n.Group,
-									Source:    n.Source,
-									DNSSource: dnsSource,
-								})
-								hostMu.Unlock()
-							}
-						}
-					}
-				}
-
-				if detectUnlock {
-					unlockSummary := unlock.CheckUnlock(n.Link, speedTestTimeout, n.LinkCountry, unlockProviders)
-					nodeResults[idx].unlock = unlockSummary
-					n.UnlockSummary = models.BuildUnlockSummaryJSON(unlockSummary)
-					n.UnlockCheckAt = unlockSummary.UpdatedAt
-				}
-
-				n.LatencyCheckAt = time.Now().Format("2006-01-02 15:04:05")
-				// 收集结果到批量更新列表（不再立即写数据库）
-				speedTestResults = append(speedTestResults, models.SpeedTestResult{
-					NodeID:          n.ID,
-					Speed:           n.Speed,
-					SpeedStatus:     n.SpeedStatus,
-					DelayTime:       n.DelayTime,
-					DelayStatus:     n.DelayStatus,
-					LatencyCheckAt:  n.LatencyCheckAt,
-					SpeedCheckAt:    "",
-					LinkCountry:     n.LinkCountry,
-					LandingIP:       n.LandingIP,
-					SkipSpeedFields: preserveSpeed, // 标记是否跳过速度字段更新
-					IsBroadcast:     n.IsBroadcast,
-					IsResidential:   n.IsResidential,
-					FraudScore:      n.FraudScore,
-					QualityStatus:   n.QualityStatus,
-					QualityFamily:   n.QualityFamily,
-					UnlockSummary:   n.UnlockSummary,
-					UnlockCheckAt:   n.UnlockCheckAt,
-				})
-			}
-
-			// 更新任务进度
-			var resultStatus string
-			if err != nil {
-				resultStatus = "failed"
-			} else {
-				resultStatus = "success"
-			}
-			// TCP模式: 进度即为实际完成数; mihomo模式: 延迟测试占前50%
-			progressCurrent := currentCompleted
-			progressTotal := totalNodes
+			// 若开启 fallback_best 且本次直连失败（节点无自带前置），延后到阶段 1.5 借用最优代理节点补测
+			deferToFallback := err != nil && dialerMode == models.CheckDialerModeFallbackBest && strings.TrimSpace(n.DialerProxyName) == ""
 			if speedTestMode != "tcp" {
-				// mihomo模式下，延迟测试占前半部分
-				progressTotal = totalNodes * 2
-			}
-			// 格式化节点显示项（包含分组和来源信息，方便手机端查看）
-			currentItemDisplay := formatNodeDisplayItem(n.Name, n.Group, n.Source)
-			_ = tm.UpdateProgress(taskID, progressCurrent, currentItemDisplay, map[string]any{
-				"status":  resultStatus,
-				"phase":   "latency",
-				"latency": latency,
-			})
+				if idx == 0 {
+					_ = tm.UpdateTotal(taskID, totalNodes*2)
+				}
+				if !deferToFallback {
+					nodeResults[idx].finalized = true
+					currentCompleted := int(completedCount) + 1
+					completedCount++
+					mu.Unlock()
 
-			// 同时更新任务的 Total（如果是 mihomo 模式）
-			if speedTestMode != "tcp" && idx == 0 {
-				_ = tm.UpdateTotal(taskID, progressTotal)
+					resultStatus := "success"
+					if err != nil {
+						resultStatus = "failed"
+					}
+					currentItemDisplay := formatNodeDisplayItem(n.Name, n.Group, n.Source)
+					_ = tm.UpdateProgress(taskID, currentCompleted, currentItemDisplay, map[string]any{
+						"status":  resultStatus,
+						"phase":   "latency",
+						"latency": latency,
+					})
+					return
+				}
+				mu.Unlock()
+				return
+			}
+			mu.Unlock()
+
+			if !deferToFallback {
+				finalizeTCPResult(idx)
 			}
 		}(i, node)
 	}
 	latencyWg.Wait()
 	utils.Info("阶段一完成：延迟测试结束")
+
+	// ========== 阶段 1.5：直连失败节点使用当前最优可用节点穿透补测（仅 fallback_best） ==========
+	if dialerMode == models.CheckDialerModeFallbackBest {
+		directWinners := make([]nodeCheckResult, 0, len(nodeResults))
+		pendingIndices := make([]int, 0)
+		for i := range nodeResults {
+			if nodeResults[i].err == nil && nodeResults[i].latency > 0 && nodeResults[i].dialerLink == "" {
+				directWinners = append(directWinners, nodeResults[i])
+			}
+			if !nodeResults[i].finalized && nodeResults[i].err != nil && strings.TrimSpace(nodeResults[i].node.DialerProxyName) == "" {
+				pendingIndices = append(pendingIndices, i)
+			}
+		}
+
+		if len(pendingIndices) > 0 && !cancelled && ctx.Err() == nil {
+			utils.Info("阶段 1.5：对 %d 个直连失败节点尝试使用最优可用前置节点穿透补测", len(pendingIndices))
+			var fbWg sync.WaitGroup
+			for _, idx := range pendingIndices {
+				select {
+				case <-ctx.Done():
+					mu.Lock()
+					cancelled = true
+					mu.Unlock()
+				default:
+				}
+				if cancelled {
+					break
+				}
+				fbWg.Add(1)
+				if useAdaptiveLatency && latencyController != nil {
+					latencyController.AcquireWithDelay()
+				} else {
+					latencySem <- struct{}{}
+				}
+				go func(nodeIdx int) {
+					defer fbWg.Done()
+					defer func() {
+						if useAdaptiveLatency && latencyController != nil {
+							latencyController.ReleaseDynamic()
+						} else {
+							<-latencySem
+						}
+					}()
+
+					nr := nodeResults[nodeIdx]
+					fbName, fbLink := resolveFallbackBestDialer(directWinners, allCachedNodes, nr.node)
+					if fbName != "" && fbLink != "" {
+						detectIPInLatency := detectCountry && speedTestMode == "tcp"
+						detectQualityInLatency := detectQuality && speedTestMode == "tcp"
+						retryLatency, retryLandingIP, retryQuality, retryErr := mihomo.MihomoDelayTest(
+							nr.node.Link,
+							latencyTestUrl,
+							speedTestTimeout,
+							includeHandshake,
+							detectIPInLatency,
+							landingIPUrl,
+							detectQualityInLatency,
+							qualityCheckURL,
+							fbName,
+							fbLink,
+						)
+						if retryErr == nil {
+							utils.Info("节点 [%s] 通过前置节点 [%s] 穿透补测成功: %d ms", nr.node.Name, fbName, retryLatency)
+							nodeResults[nodeIdx].latency = retryLatency
+							nodeResults[nodeIdx].landingIP = retryLandingIP
+							nodeResults[nodeIdx].quality = retryQuality
+							nodeResults[nodeIdx].err = nil
+							nodeResults[nodeIdx].dialerName = fbName
+							nodeResults[nodeIdx].dialerLink = fbLink
+						} else {
+							nodeResults[nodeIdx].err = retryErr
+						}
+					}
+
+					if speedTestMode == "tcp" {
+						finalizeTCPResult(nodeIdx)
+					} else {
+						mu.Lock()
+						nodeResults[nodeIdx].finalized = true
+						currentCompleted := int(completedCount) + 1
+						completedCount++
+						mu.Unlock()
+
+						resultStatus := "success"
+						if nodeResults[nodeIdx].err != nil {
+							resultStatus = "failed"
+						}
+						currentItemDisplay := formatNodeDisplayItem(nr.node.Name, nr.node.Group, nr.node.Source)
+						_ = tm.UpdateProgress(taskID, currentCompleted, currentItemDisplay, map[string]any{
+							"status":  resultStatus,
+							"phase":   "latency",
+							"latency": nodeResults[nodeIdx].latency,
+						})
+					}
+				}(idx)
+			}
+			fbWg.Wait()
+		}
+
+		// 确保取消或跳过补测的节点在 TCP 模式下也有最终状态
+		if speedTestMode == "tcp" {
+			for _, idx := range pendingIndices {
+				if !nodeResults[idx].finalized {
+					finalizeTCPResult(idx)
+				}
+			}
+		}
+	}
 
 	// 检查是否被取消
 	if cancelled || ctx.Err() != nil {
@@ -519,7 +769,7 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 				speedSem <- struct{}{}
 			}
 
-			go func(result *nodeResult) {
+			go func(result *nodeCheckResult) {
 				defer speedWg.Done()
 				defer func() {
 					if useAdaptiveSpeed && speedController != nil {
@@ -536,16 +786,11 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 				default:
 				}
 
-				// 速度测试（延迟已在阶段一获取，同时可选检测落地IP）
-				// 准备 dialer 参数（如果节点配置了前置代理）
-				dialerName := ""
-				dialerLink := ""
-				if result.node.DialerProxyName != "" {
-					// 查找 dialer 节点（按名称或 LinkName）
-					if dialerNode, found := models.GetNodeByName(result.node.DialerProxyName); found && dialerNode != nil {
-						dialerName = dialerNode.EffectiveName()
-						dialerLink = dialerNode.Link
-					}
+				// 速度测试（优先沿用阶段一/穿透补测解析出的有效前置代理）
+				dialerName := result.dialerName
+				dialerLink := result.dialerLink
+				if dialerName == "" && result.node.DialerProxyName != "" {
+					dialerName, dialerLink = resolveNodeOwnDialer(result.node)
 				}
 
 				speed, _, bytesDownloaded, landingIP, qualityInfo, err := mihomo.MihomoSpeedTest(
@@ -561,6 +806,20 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 					dialerName,
 					dialerLink,
 				)
+
+				// 落地国家先计算好再做解锁检测（解锁检测同样复用 dialerName/dialerLink）
+				if err == nil && landingIP != "" {
+					result.node.LandingIP = landingIP
+					if countryCode, geoErr := geoip.GetCountryISOCode(landingIP); geoErr == nil && countryCode != "" {
+						result.node.LinkCountry = countryCode
+						utils.Debug("节点 [%s] 落地IP: %s, 国家: %s", result.node.Name, landingIP, countryCode)
+					}
+				}
+
+				var unlockSummary models.UnlockSummary
+				if detectUnlock && err == nil {
+					unlockSummary = unlock.CheckUnlockWithDialer(result.node.Link, dialerName, dialerLink, speedTestTimeout, result.node.LinkCountry, unlockProviders)
+				}
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -650,16 +909,6 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 						"latency": result.latency,
 					}
 
-					// 处理落地IP检测结果（已由MihomoSpeedTest内部完成）
-					if landingIP != "" {
-						result.node.LandingIP = landingIP
-						countryCode, geoErr := geoip.GetCountryISOCode(landingIP)
-						if geoErr == nil && countryCode != "" {
-							result.node.LinkCountry = countryCode
-							utils.Debug("节点 [%s] 落地IP: %s, 国家: %s", result.node.Name, landingIP, countryCode)
-						}
-					}
-
 					// 持久化Host：测速成功时从 link 解析服务器地址并解析DNS
 					if persistHost {
 						hostInfo := mihomo.GetProxyServerFromLink(result.node.Link)
@@ -682,7 +931,6 @@ func RunSpeedTestWithConfig(nodes []models.Node, trigger models.TaskTrigger, pro
 				}
 
 				if detectUnlock {
-					unlockSummary := unlock.CheckUnlock(result.node.Link, speedTestTimeout, result.node.LinkCountry, unlockProviders)
 					result.unlock = unlockSummary
 					result.node.UnlockSummary = models.BuildUnlockSummaryJSON(unlockSummary)
 					result.node.UnlockCheckAt = unlockSummary.UpdatedAt

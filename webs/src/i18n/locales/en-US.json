@@ -2391,6 +2391,21 @@
         "unlockProviderHelper": "You can select multiple items continuously without reopening the dropdown each time",
         "preserveSpeedResult": "Preserve speed test result",
         "preserveSpeedResultHint": "(latency checks will not overwrite the last speed result)",
+        "dialerMode": "Check dialer proxy mode",
+        "dialerModeOptions": {
+          "node": "Node dialer only (default)",
+          "fallback_best": "Auto fallback to best node on direct failure",
+          "force_best": "Force lowest-latency node as dialer",
+          "specified": "Use specified dialer node"
+        },
+        "dialerModeHelpers": {
+          "fallback_best": "Test directly first; unreachable nodes without their own dialer retry through the fastest reachable node to probe latency, landing IP, and unlock status.",
+          "force_best": "Nodes without a node-level dialer run checks through the lowest-latency healthy node, useful when the server cannot reach landing nodes directly.",
+          "specified": "Nodes without a node-level dialer route checks through the selected dialer node."
+        },
+        "dialerProxyName": "Check dialer node",
+        "dialerProxyPlaceholder": "Select or enter dialer node name",
+        "dialerProxyHelper": "Routes latency, speed, IP, and unlock checks through this node",
         "performanceTitle": "Performance parameters",
         "includeHandshake": "Include handshake time in latency",
         "handshake": {

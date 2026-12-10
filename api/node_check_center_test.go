@@ -175,3 +175,52 @@ func TestNodeCheckCenterPausedLegacyJobStillValidatesScope(t *testing.T) {
 		t.Fatalf("valid paused empty cron rejected: %s", response)
 	}
 }
+
+func TestNodeCheckProfileDialerModeValidationAndPersistence(t *testing.T) {
+	setupPreviewAPITestDB(t)
+
+	r := gin.New()
+	r.POST("/profiles", CreateNodeCheckProfile)
+	r.PUT("/profiles/:id", UpdateNodeCheckProfile)
+
+	// specified 模式必须提供 dialerProxyName
+	invalidSpecified := map[string]any{
+		"name":       "missing-dialer",
+		"mode":       "tcp",
+		"dialerMode": "specified",
+	}
+	resp := checkCenterRequest(t, r, http.MethodPost, "/profiles", invalidSpecified)
+	if string(resp["code"]) == "200" {
+		t.Fatalf("expected specified mode without dialerProxyName to fail: %v", resp)
+	}
+
+	// fallback_best 应正常创建并持久化
+	validFallback := map[string]any{
+		"name":       "auto-fallback",
+		"mode":       "tcp",
+		"dialerMode": "fallback_best",
+	}
+	resp2 := checkCenterRequest(t, r, http.MethodPost, "/profiles", validFallback)
+	if string(resp2["code"]) != "200" {
+		t.Fatalf("expected fallback_best profile to succeed: %v", resp2)
+	}
+	created, err := models.FindNodeCheckProfileByName("auto-fallback")
+	if err != nil || created.DialerMode != models.CheckDialerModeFallbackBest {
+		t.Fatalf("unexpected persisted profile: %+v, err=%v", created, err)
+	}
+
+	// 更新为 specified 模式并指定前置节点名
+	updatePayload := map[string]any{
+		"mode":            "mihomo",
+		"dialerMode":      "specified",
+		"dialerProxyName": "香港前置",
+	}
+	resp3 := checkCenterRequest(t, r, http.MethodPut, "/profiles/"+strconv.Itoa(created.ID), updatePayload)
+	if string(resp3["code"]) != "200" {
+		t.Fatalf("expected update to specified mode to succeed: %v", resp3)
+	}
+	updated, err := models.GetNodeCheckProfileByID(created.ID)
+	if err != nil || updated.DialerMode != models.CheckDialerModeSpecified || updated.DialerProxyName != "香港前置" {
+		t.Fatalf("unexpected updated profile: %+v, err=%v", updated, err)
+	}
+}

@@ -83,6 +83,8 @@ func CreateNodeCheckProfile(c *gin.Context) {
 		QualityCheckURL     string   `json:"qualityCheckUrl"`
 		DetectUnlock        bool     `json:"detectUnlock"`
 		UnlockProviders     []string `json:"unlockProviders"`
+		DialerMode          string   `json:"dialerMode"`
+		DialerProxyName     string   `json:"dialerProxyName"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -158,6 +160,8 @@ func CreateNodeCheckProfile(c *gin.Context) {
 		DetectQuality:       req.DetectQuality,
 		QualityCheckURL:     req.QualityCheckURL,
 		DetectUnlock:        req.DetectUnlock,
+		DialerMode:          models.NormalizeCheckDialerMode(req.DialerMode),
+		DialerProxyName:     req.DialerProxyName,
 	}
 	profile.SetGroups(req.Groups)
 	profile.SetTags(req.Tags)
@@ -220,6 +224,8 @@ func UpdateNodeCheckProfile(c *gin.Context) {
 		QualityCheckURL     string    `json:"qualityCheckUrl"`
 		DetectUnlock        bool      `json:"detectUnlock"`
 		UnlockProviders     []string  `json:"unlockProviders"`
+		DialerMode          *string   `json:"dialerMode"`
+		DialerProxyName     *string   `json:"dialerProxyName"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -295,6 +301,12 @@ func UpdateNodeCheckProfile(c *gin.Context) {
 	profile.QualityCheckURL = req.QualityCheckURL
 	profile.DetectUnlock = req.DetectUnlock
 	profile.SetUnlockProviders(models.NormalizeUnlockProviders(req.UnlockProviders))
+	if req.DialerMode != nil {
+		profile.DialerMode = models.NormalizeCheckDialerMode(*req.DialerMode)
+	}
+	if req.DialerProxyName != nil {
+		profile.DialerProxyName = *req.DialerProxyName
+	}
 
 	if err := validateCheckProfileConfig(*profile); err != nil {
 		utils.FailWithMsg(c, err.Error())

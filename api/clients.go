@@ -790,6 +790,148 @@ func readableClashYAML(data []byte) string {
 	return out.String()
 }
 
+func parsePlaceholderFilterTerms(raw string) []string {
+	parts := strings.Split(raw, ",")
+	terms := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed != "" {
+			terms = append(terms, trimmed)
+		}
+	}
+	return terms
+}
+
+func appendResolvedNodeNames(out []string, idx int, v models.Node, nodeNamePlan clientNodeNamePlan) []string {
+	if isRemoteSubscriptionLink(v.Link) {
+		return out
+	}
+	links := models.SplitNodeOutputLinks(v.Link)
+	if len(links) > 1 {
+		splitNames := nodeNamePlan.SplitNamesAt(idx)
+		finalName := nodeNamePlan.NodeNameAt(idx, v.ID)
+		for i := range links {
+			name := finalName
+			if i < len(splitNames) && splitNames[i] != "" {
+				name = splitNames[i]
+			}
+			if name != "" {
+				out = append(out, name)
+			}
+		}
+		return out
+	}
+	if name := nodeNamePlan.NodeNameAt(idx, v.ID); name != "" {
+		out = append(out, name)
+	}
+	return out
+}
+
+func nodeMatchesAnyTag(v models.Node, tags []string) bool {
+	if len(tags) == 0 {
+		return false
+	}
+	nodeTags := v.GetTagNames()
+	for _, want := range tags {
+		for _, have := range nodeTags {
+			if strings.EqualFold(strings.TrimSpace(have), want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func nodeMatchesAnyGroup(v models.Node, groups []string) bool {
+	nodeGroup := strings.TrimSpace(v.Group)
+	if nodeGroup == "" || len(groups) == 0 {
+		return false
+	}
+	for _, want := range groups {
+		if strings.EqualFold(nodeGroup, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func nodeMatchesUnlockProviders(v models.Node, providers []string, strict bool) bool {
+	if len(providers) == 0 || strings.TrimSpace(v.UnlockSummary) == "" {
+		return false
+	}
+	summary := models.ParseUnlockSummary(v.UnlockSummary)
+	if len(summary.Providers) == 0 {
+		return false
+	}
+	for _, wantRaw := range providers {
+		want := models.NormalizeUnlockProvider(wantRaw)
+		if want == "" {
+			continue
+		}
+		for _, item := range summary.Providers {
+			if models.NormalizeUnlockProvider(item.Provider) != want {
+				continue
+			}
+			status := models.NormalizeUnlockStatus(item.Status)
+			if status == models.UnlockStatusAvailable || (!strict && status == models.UnlockStatusPartial) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// buildClashGroupPlaceholderResolver 构建 Clash 模板中 __TAG:...__ / __UNLOCK:...__ / __UNLOCK_STRICT:...__ / __GROUP:...__ 的运行时解析器。
+func buildClashGroupPlaceholderResolver(sub models.Subcription, nodeNamePlan clientNodeNamePlan) func(string) ([]string, bool) {
+	return func(placeholder string) ([]string, bool) {
+		trimmed := strings.TrimSpace(placeholder)
+		if !strings.HasPrefix(trimmed, "__") || !strings.HasSuffix(trimmed, "__") || len(trimmed) <= 4 {
+			return nil, false
+		}
+		inner := trimmed[2 : len(trimmed)-2]
+		switch {
+		case strings.HasPrefix(inner, "TAG:"):
+			tags := parsePlaceholderFilterTerms(strings.TrimPrefix(inner, "TAG:"))
+			matched := make([]string, 0)
+			for idx, v := range sub.Nodes {
+				if nodeMatchesAnyTag(v, tags) {
+					matched = appendResolvedNodeNames(matched, idx, v, nodeNamePlan)
+				}
+			}
+			return matched, true
+		case strings.HasPrefix(inner, "UNLOCK:"):
+			providers := parsePlaceholderFilterTerms(strings.TrimPrefix(inner, "UNLOCK:"))
+			matched := make([]string, 0)
+			for idx, v := range sub.Nodes {
+				if nodeMatchesUnlockProviders(v, providers, false) {
+					matched = appendResolvedNodeNames(matched, idx, v, nodeNamePlan)
+				}
+			}
+			return matched, true
+		case strings.HasPrefix(inner, "UNLOCK_STRICT:"):
+			providers := parsePlaceholderFilterTerms(strings.TrimPrefix(inner, "UNLOCK_STRICT:"))
+			matched := make([]string, 0)
+			for idx, v := range sub.Nodes {
+				if nodeMatchesUnlockProviders(v, providers, true) {
+					matched = appendResolvedNodeNames(matched, idx, v, nodeNamePlan)
+				}
+			}
+			return matched, true
+		case strings.HasPrefix(inner, "GROUP:"):
+			groups := parsePlaceholderFilterTerms(strings.TrimPrefix(inner, "GROUP:"))
+			matched := make([]string, 0)
+			for idx, v := range sub.Nodes {
+				if nodeMatchesAnyGroup(v, groups) {
+					matched = appendResolvedNodeNames(matched, idx, v, nodeNamePlan)
+				}
+			}
+			return matched, true
+		default:
+			return nil, false
+		}
+	}
+}
+
 func buildPreparedMihomoYAML(c *gin.Context, prepared preparedClientResponse) (mihomoBridgeOutput, bool, bool) {
 	clashPrepared := prepared
 	clashPrepared.ClientType = "clash"
@@ -915,6 +1057,7 @@ func buildPreparedMihomoYAML(c *gin.Context, prepared preparedClientResponse) (m
 	if configs.ReplaceServerWithHost {
 		configs.HostMap = models.GetHostMap()
 	}
+	configs.GroupPlaceholderResolver = buildClashGroupPlaceholderResolver(sub, nodeNamePlan)
 
 	// 添加自定义代理组到配置
 	if len(customGroups) > 0 {
@@ -1069,6 +1212,7 @@ func renderPreparedSurge(c *gin.Context, prepared preparedClientResponse) {
 	if configs.ReplaceServerWithHost {
 		configs.HostMap = models.GetHostMap()
 	}
+	configs.GroupPlaceholderResolver = buildClashGroupPlaceholderResolver(sub, nodeNamePlan)
 
 	// log.Println("surge路径:", configs)
 	DecodeClash, err := protocol.EncodeSurge(urls, configs)

@@ -9,6 +9,26 @@ import (
 	"time"
 )
 
+const (
+	CheckDialerModeNode         = "node"
+	CheckDialerModeFallbackBest = "fallback_best"
+	CheckDialerModeForceBest    = "force_best"
+	CheckDialerModeSpecified    = "specified"
+)
+
+func NormalizeCheckDialerMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case CheckDialerModeFallbackBest:
+		return CheckDialerModeFallbackBest
+	case CheckDialerModeForceBest:
+		return CheckDialerModeForceBest
+	case CheckDialerModeSpecified:
+		return CheckDialerModeSpecified
+	default:
+		return CheckDialerModeNode
+	}
+}
+
 // NodeCheckProfile 节点检测策略模型
 // 用于管理节点检测配置，支持多策略和定时执行
 type NodeCheckProfile struct {
@@ -50,6 +70,10 @@ type NodeCheckProfile struct {
 
 	DetectUnlock    bool   `gorm:"default:false" json:"detectUnlock"`
 	UnlockProviders string `gorm:"type:text" json:"unlockProviders"`
+
+	// 检测前置代理策略
+	DialerMode      string `gorm:"size:32;default:'node'" json:"dialerMode"`     // node / fallback_best / force_best / specified
+	DialerProxyName string `gorm:"size:255;default:''" json:"dialerProxyName"` // specified 模式下指定的前置节点名称
 
 	// 执行时间记录
 	LastRunTime *time.Time `json:"lastRunTime"` // 上次执行时间
@@ -111,6 +135,7 @@ func (p *NodeCheckProfile) Update() error {
 		"TrafficByGroup", "TrafficBySource", "TrafficByNode",
 		"DetectQuality", "QualityCheckURL",
 		"DetectUnlock", "UnlockProviders",
+		"DialerMode", "DialerProxyName",
 	).Updates(p).Error
 	if err != nil {
 		return err

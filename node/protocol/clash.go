@@ -444,7 +444,7 @@ func EncodeClash(urls []Urls, config OutputConfig) ([]byte, error) {
 	}
 
 	// 生成Clash配置文件
-	return decodeClash(proxys, config.Clash, skipped, config.CustomProxyGroups)
+	return decodeClashWithResolver(proxys, config.Clash, skipped, config.GroupPlaceholderResolver, config.CustomProxyGroups)
 }
 
 // DecodeClash 用于解析 Clash 配置文件并合并新节点
@@ -458,6 +458,10 @@ func DecodeClash(proxys []Proxy, yamlfile string, customGroups ...[]CustomProxyG
 // decodeClash 是 DecodeClash 的实现。
 // removed: 调用方已移除的节点名（例如 SNI 非法），与端口范围无法表示的节点一起从代理组和 dialer-proxy 引用中清理。
 func decodeClash(proxys []Proxy, yamlfile string, removed map[string]bool, customGroups ...[]CustomProxyGroup) ([]byte, error) {
+	return decodeClashWithResolver(proxys, yamlfile, removed, nil, customGroups...)
+}
+
+func decodeClashWithResolver(proxys []Proxy, yamlfile string, removed map[string]bool, placeholderResolver func(string) ([]string, bool), customGroups ...[]CustomProxyGroup) ([]byte, error) {
 	// 读取 YAML 文件
 	var data []byte
 	var err error
@@ -713,50 +717,90 @@ func decodeClash(proxys []Proxy, yamlfile string, removed map[string]bool, custo
 			existingProxies, _ = proxyGroup["proxies"].([]any)
 		}
 
-		// 检查是否包含 __ALL_PROXIES__ 占位符（与 subconverter 行为一致）
-		// 如果有占位符，将其替换为所有节点
-		hasPlaceholder := false
-		placeholderIndex := -1
-		for idx, proxy := range existingProxies {
-			if proxyStr, ok := proxy.(string); ok && proxyStr == "__ALL_PROXIES__" {
-				hasPlaceholder = true
-				placeholderIndex = idx
+		// 检查是否包含 __ALL_PROXIES__ 或动态标签/解锁占位符（如 __TAG:...__ / __UNLOCK:...__ / __GROUP:...__）
+		hasAnyPlaceholder := false
+		for _, proxy := range existingProxies {
+			proxyStr, ok := proxy.(string)
+			if !ok {
+				continue
+			}
+			if proxyStr == "__ALL_PROXIES__" {
+				hasAnyPlaceholder = true
 				break
+			}
+			if placeholderResolver != nil {
+				if _, matched := placeholderResolver(proxyStr); matched {
+					hasAnyPlaceholder = true
+					break
+				}
 			}
 		}
 
-		if hasPlaceholder {
-			// 构建新的 proxies 列表：占位符之前的元素 + 所有节点
+		if hasAnyPlaceholder {
 			var newProxies []any
-			// 添加占位符之前的元素（组引用如 🔯 故障转移、♻️ 自动选择、DIRECT 等）
-			for j := 0; j < placeholderIndex; j++ {
-				newProxies = append(newProxies, existingProxies[j])
-			}
-			// 添加所有节点
-			for _, newProxy := range ProxiesNameList {
-				newProxies = append(newProxies, newProxy)
-			}
-			// 添加占位符之后的元素（如果有的话）
-			for j := placeholderIndex + 1; j < len(existingProxies); j++ {
-				newProxies = append(newProxies, existingProxies[j])
-			}
-			if membersNode != nil {
-				placeholder := membersNode.Content[placeholderIndex]
-				inserted := clashMemberNodes(ProxiesNameList)
-				if len(inserted) > 0 {
-					inserted[0].HeadComment, inserted[0].LineComment = placeholder.HeadComment, placeholder.LineComment
-					inserted[len(inserted)-1].FootComment = placeholder.FootComment
-				} else {
-					keepClashComment(membersNode, placeholder)
+			var newMemberNodes []*yaml.Node
+			seen := make(map[string]bool)
+			for idx, entry := range existingProxies {
+				proxyStr, ok := entry.(string)
+				var expanded []string
+				isPlaceholder := false
+				if ok {
+					if proxyStr == "__ALL_PROXIES__" {
+						isPlaceholder = true
+						expanded = ProxiesNameList
+					} else if placeholderResolver != nil {
+						if resolvedItems, matched := placeholderResolver(proxyStr); matched {
+							isPlaceholder = true
+							for _, item := range resolvedItems {
+								if !skipped[item] {
+									expanded = append(expanded, item)
+								}
+							}
+						}
+					}
 				}
-				membersNode.Content = slices.Replace(membersNode.Content, placeholderIndex, placeholderIndex+1, inserted...)
+
+				if !isPlaceholder {
+					if ok {
+						seen[proxyStr] = true
+					}
+					newProxies = append(newProxies, entry)
+					if membersNode != nil && idx < len(membersNode.Content) {
+						newMemberNodes = append(newMemberNodes, membersNode.Content[idx])
+					}
+					continue
+				}
+
+				uniqueExpanded := make([]string, 0, len(expanded))
+				for _, item := range expanded {
+					if item == "" || seen[item] {
+						continue
+					}
+					seen[item] = true
+					uniqueExpanded = append(uniqueExpanded, item)
+					newProxies = append(newProxies, item)
+				}
+				if membersNode != nil && idx < len(membersNode.Content) {
+					placeholderNode := membersNode.Content[idx]
+					inserted := clashMemberNodes(uniqueExpanded)
+					if len(inserted) > 0 {
+						inserted[0].HeadComment, inserted[0].LineComment = placeholderNode.HeadComment, placeholderNode.LineComment
+						inserted[len(inserted)-1].FootComment = placeholderNode.FootComment
+						newMemberNodes = append(newMemberNodes, inserted...)
+					} else {
+						keepClashComment(membersNode, placeholderNode)
+					}
+				}
 			}
-			// 只有占位符且没有任何可用节点时（例如全部节点被过滤），mihomo 不接受空代理组，使用 REJECT 兜底
+			// 只有占位符且没有任何可用节点时，mihomo 不接受空代理组，使用 REJECT 兜底
 			if len(newProxies) == 0 {
 				newProxies = []any{"REJECT"}
 				if membersNode != nil {
-					membersNode.Content = clashMemberNodes([]string{"REJECT"})
+					newMemberNodes = clashMemberNodes([]string{"REJECT"})
 				}
+			}
+			if membersNode != nil {
+				membersNode.Content = newMemberNodes
 			}
 			proxyGroup["proxies"] = newProxies
 			proxyGroups[i] = proxyGroup

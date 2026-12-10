@@ -8,8 +8,9 @@ type OutputConfig struct {
 	Udp                   bool               `json:"udp"`                   // 是否启用 UDP
 	Cert                  bool               `json:"cert"`                  // 是否跳过证书验证
 	ReplaceServerWithHost bool               `json:"replaceServerWithHost"` // 是否使用 Host 替换服务器地址
-	HostMap               map[string]string  `json:"-"`                     // 运行时填充的 Host 映射，不序列化
-	CustomProxyGroups     []CustomProxyGroup `json:"-"`                     // 运行时填充的自定义代理组，不序列化
+	HostMap                  map[string]string                   `json:"-"` // 运行时填充的 Host 映射，不序列化
+	CustomProxyGroups        []CustomProxyGroup                  `json:"-"` // 运行时填充的自定义代理组，不序列化
+	GroupPlaceholderResolver func(string) ([]string, bool) `json:"-"` // 运行时按标签/解锁条件展开模板占位符
 }
 
 // CustomProxyGroup 自定义代理组（由链式代理规则生成）

@@ -29,6 +29,14 @@ func validateCheckProfileConfig(p models.NodeCheckProfile) error {
 	if p.Mode != "tcp" && p.Mode != "mihomo" {
 		return fmt.Errorf("无效的检测模式")
 	}
+	switch strings.ToLower(strings.TrimSpace(p.DialerMode)) {
+	case "", models.CheckDialerModeNode, models.CheckDialerModeFallbackBest, models.CheckDialerModeForceBest, models.CheckDialerModeSpecified:
+	default:
+		return fmt.Errorf("无效的检测前置模式")
+	}
+	if models.NormalizeCheckDialerMode(p.DialerMode) == models.CheckDialerModeSpecified && strings.TrimSpace(p.DialerProxyName) == "" {
+		return fmt.Errorf("指定前置模式下必须选择前置代理节点")
+	}
 	if p.LatencyConcurrency < 0 || p.SpeedConcurrency < 0 {
 		return fmt.Errorf("并发数不能为负")
 	}

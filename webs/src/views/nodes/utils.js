@@ -367,7 +367,9 @@ export const createNodeCheckProfileFormState = (profile = null) => {
       detectQuality: profile.detectQuality || false,
       qualityCheckUrl: profile.qualityCheckUrl || '',
       detectUnlock: profile.detectUnlock || false,
-      unlockProviders: normalizeUnlockProviders(profile.unlockProviders)
+      unlockProviders: normalizeUnlockProviders(profile.unlockProviders),
+      dialerMode: profile.dialerMode || 'node',
+      dialerProxyName: profile.dialerProxyName || ''
     };
   }
 
@@ -395,7 +397,9 @@ export const createNodeCheckProfileFormState = (profile = null) => {
     detectQuality: false,
     qualityCheckUrl: '',
     detectUnlock: false,
-    unlockProviders: []
+    unlockProviders: [],
+    dialerMode: 'node',
+    dialerProxyName: ''
   };
 };
 
@@ -424,6 +428,8 @@ export const buildNodeCheckProfilePayload = (profile, overrides = {}) => ({
   qualityCheckUrl: profile.qualityCheckUrl || '',
   detectUnlock: Boolean(profile.detectUnlock),
   unlockProviders: normalizeUnlockProviders(profile.unlockProviders),
+  dialerMode: profile.dialerMode || 'node',
+  dialerProxyName: profile.dialerMode === 'specified' ? getCleanString(profile.dialerProxyName) : '',
   ...overrides
 });
 

@@ -1,5 +1,5 @@
 import PropTypes from 'prop-types';
-import { useState, useEffect, useRef, useId } from 'react';
+import { useState, useEffect, useRef, useId, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 // material-ui
@@ -39,12 +39,14 @@ import DataUsageIcon from '@mui/icons-material/DataUsage';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 
 // project imports
+import SearchableNodeSelect from 'components/SearchableNodeSelect';
 import useResolvedColorScheme from 'hooks/useResolvedColorScheme';
 import { withAlpha } from 'utils/colorUtils';
 import { getNodeCheckStrategyThemeTokens } from '../nodeCheckTheme';
 
 // api
 import { createNodeCheckProfile, getNodeCheckMeta, updateNodeCheckProfile } from 'api/nodeCheck';
+import { getNodes } from 'api/nodes';
 
 // constants
 import {
@@ -166,6 +168,21 @@ export default function NodeCheckProfileFormDialog({ open, onClose, profile, onS
   const [saveError, setSaveError] = useState('');
   const [unlockMetaLoading, setUnlockMetaLoading] = useState(false);
   const [unlockProviderQuery, setUnlockProviderQuery] = useState('');
+  const [proxyNodeOptions, setProxyNodeOptions] = useState([]);
+  const [loadingProxyNodes, setLoadingProxyNodes] = useState(false);
+
+  const fetchProxyNodes = useCallback(async () => {
+    if (proxyNodeOptions.length > 0 || loadingProxyNodes) return;
+    setLoadingProxyNodes(true);
+    try {
+      const response = await getNodes({});
+      setProxyNodeOptions(Array.isArray(response.data) ? response.data : response.data?.items || []);
+    } catch (error) {
+      console.error('加载前置节点列表失败:', error);
+    } finally {
+      setLoadingProxyNodes(false);
+    }
+  }, [proxyNodeOptions.length, loadingProxyNodes]);
 
   const modeUrls = useRef({});
 
@@ -195,7 +212,10 @@ export default function NodeCheckProfileFormDialog({ open, onClose, profile, onS
     };
 
     loadUnlockMeta();
-  }, [open]);
+    if (profile?.dialerMode === 'specified') {
+      fetchProxyNodes();
+    }
+  }, [open, profile?.dialerMode, fetchProxyNodes]);
 
   // 更新表单字段
   const updateForm = (field, value) => {
@@ -693,6 +713,53 @@ export default function NodeCheckProfileFormDialog({ open, onClose, profile, onS
                   </Typography>
                 }
               />
+            )}
+
+            {/* 检测前置代理模式 */}
+            <FormControl fullWidth size="small">
+              <InputLabel>{t('nodes.nodeCheckProfiles.form.dialerMode')}</InputLabel>
+              <Select
+                value={form.dialerMode || 'node'}
+                label={t('nodes.nodeCheckProfiles.form.dialerMode')}
+                onChange={(e) => {
+                  const nextMode = e.target.value;
+                  updateForm('dialerMode', nextMode);
+                  if (nextMode === 'specified') {
+                    fetchProxyNodes();
+                  }
+                }}
+              >
+                <MenuItem value="node">{t('nodes.nodeCheckProfiles.form.dialerModeOptions.node')}</MenuItem>
+                <MenuItem value="fallback_best">{t('nodes.nodeCheckProfiles.form.dialerModeOptions.fallback_best')}</MenuItem>
+                <MenuItem value="force_best">{t('nodes.nodeCheckProfiles.form.dialerModeOptions.force_best')}</MenuItem>
+                <MenuItem value="specified">{t('nodes.nodeCheckProfiles.form.dialerModeOptions.specified')}</MenuItem>
+              </Select>
+            </FormControl>
+
+            {form.dialerMode === 'specified' && (
+              <SearchableNodeSelect
+                nodes={proxyNodeOptions}
+                loading={loadingProxyNodes}
+                value={form.dialerProxyName || ''}
+                onChange={(newValue) => {
+                  const name = typeof newValue === 'string' ? newValue : newValue?.Name || '';
+                  updateForm('dialerProxyName', name);
+                }}
+                displayField="Name"
+                valueField="Name"
+                label={t('nodes.nodeCheckProfiles.form.dialerProxyName')}
+                placeholder={t('nodes.nodeCheckProfiles.form.dialerProxyPlaceholder')}
+                helperText={t('nodes.nodeCheckProfiles.form.dialerProxyHelper')}
+                freeSolo={true}
+                limit={50}
+                onFocus={fetchProxyNodes}
+              />
+            )}
+
+            {form.dialerMode && form.dialerMode !== 'node' && (
+              <Typography variant="caption" color="text.secondary">
+                {t(`nodes.nodeCheckProfiles.form.dialerModeHelpers.${form.dialerMode}`)}
+              </Typography>
             )}
           </Stack>
         </ConfigSection>

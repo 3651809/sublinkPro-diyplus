@@ -11,7 +11,17 @@ import (
 )
 
 func CheckUnlock(nodeLink string, timeout time.Duration, landingCountry string, providers []string) models.UnlockSummary {
-	proxyAdapter, err := mihomo.GetMihomoAdapter(nodeLink)
+	return CheckUnlockWithDialer(nodeLink, "", "", timeout, landingCountry, providers)
+}
+
+func CheckUnlockWithDialer(nodeLink, dialerName, dialerLink string, timeout time.Duration, landingCountry string, providers []string) models.UnlockSummary {
+	var proxyAdapter constant.Proxy
+	var err error
+	if dialerName != "" && dialerLink != "" {
+		proxyAdapter, err = mihomo.GetMihomoAdapterWithDialer(nodeLink, dialerName, dialerLink)
+	} else {
+		proxyAdapter, err = mihomo.GetMihomoAdapter(nodeLink)
+	}
 	if err != nil {
 		return models.UnlockSummary{Providers: buildUnlockErrorResults(providers, err.Error())}
 	}

@@ -2391,6 +2391,21 @@
         "unlockProviderHelper": "支持连续勾选，无需每次重新打开下拉框",
         "preserveSpeedResult": "保留速度测试结果",
         "preserveSpeedResultHint": "(延迟测试不覆盖上次速度结果)",
+        "dialerMode": "检测前置代理模式",
+        "dialerModeOptions": {
+          "node": "仅使用节点自身前置（默认）",
+          "fallback_best": "直连失败时自动借用最优可用节点穿透",
+          "force_best": "统一使用当前延迟最低可用节点作为前置",
+          "specified": "指定固定前置代理节点"
+        },
+        "dialerModeHelpers": {
+          "fallback_best": "先直连检测；直连不通的节点将自动借用本轮或库中延迟最低的可用节点穿透补测延迟、落地 IP 与解锁（自带前置的节点优先走自身前置）。",
+          "force_best": "未自带前置的节点统一经由当前延迟最低的可用节点转发检测，适合部署机器无法直连落地节点的环境。",
+          "specified": "未自带前置的节点统一经由所选固定前置节点转发检测，节点自身已设置前置的仍优先使用自身配置。"
+        },
+        "dialerProxyName": "指定检测前置节点",
+        "dialerProxyPlaceholder": "选择或输入前置代理节点名称",
+        "dialerProxyHelper": "将借用该节点转发后续延迟、测速、IP 与解锁检测请求",
         "performanceTitle": "性能参数",
         "includeHandshake": "延迟包含握手时间",
         "handshake": {

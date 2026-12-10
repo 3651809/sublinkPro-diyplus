@@ -127,6 +127,9 @@ func PreviewProtectedGroupBehavior(category string, template string) []string {
 	if strings.Contains(template, "__ALL_PROXIES__") {
 		warnings = append(warnings, "模板包含 __ALL_PROXIES__，运行时会替换为实际节点列表")
 	}
+	if strings.Contains(template, "__TAG:") || strings.Contains(template, "__UNLOCK:") || strings.Contains(template, "__UNLOCK_STRICT:") || strings.Contains(template, "__GROUP:") {
+		warnings = append(warnings, "模板包含按标签/解锁/分组筛选占位符，运行时会替换为匹配的节点列表")
+	}
 	if strings.Contains(template, "include-all") || strings.Contains(template, "include-all-proxies") || strings.Contains(template, "include-all-providers") {
 		warnings = append(warnings, "模板包含 include-all 相关语义，运行时会保留自动匹配组行为")
 	}
